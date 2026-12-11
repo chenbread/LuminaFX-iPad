@@ -1,0 +1,11 @@
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+.DS_Store
+LuminaFX/CompiledModels/
+LuminaFX/Resources/Models/
+*.ipa
+__pycache__/
+*.pyc
+.venv/

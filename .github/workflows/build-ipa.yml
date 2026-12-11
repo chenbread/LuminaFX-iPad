@@ -1,0 +1,100 @@
+name: Build LuminaFX iPadOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Compile CoreML Models & Build iPadOS .ipa
+    runs-on: macos-15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Set up Python 3.11 for CoreML Model Export
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate & Compile CoreML Models (Depth Anything V2 FP16 + Practical-RIFE v4.25)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch "coremltools>=8.0" huggingface_hub "numpy<2"
+          python scripts/build_coreml_models.py --output-dir "${RUNNER_TEMP}/mlpackages"
+
+          mkdir -p LuminaFX/CompiledModels
+          xcrun coremlcompiler compile "${RUNNER_TEMP}/mlpackages/LuminaDepth.mlpackage" LuminaFX/CompiledModels
+          xcrun coremlcompiler compile "${RUNNER_TEMP}/mlpackages/LuminaRIFE.mlpackage" LuminaFX/CompiledModels
+          ls -lh LuminaFX/CompiledModels
+
+      - name: Generate Xcode Project with XcodeGen
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Compile iPadOS App Bundle (Release arm64)
+        run: |
+          xcodebuild \
+            -project LuminaFX.xcodeproj \
+            -scheme LuminaFX \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package & Ad-Hoc Sign LuminaFX.ipa
+        run: |
+          APP_PATH="${RUNNER_TEMP}/DerivedData/Build/Products/Release-iphoneos/LuminaFX.app"
+          test -d "${APP_PATH}"
+          test -f "${APP_PATH}/default.metallib"
+          test -d "${APP_PATH}/LuminaDepth.mlmodelc"
+          test -d "${APP_PATH}/LuminaRIFE.mlmodelc"
+
+          mkdir -p "${RUNNER_TEMP}/ipa_stage/Payload"
+          cp -R "${APP_PATH}" "${RUNNER_TEMP}/ipa_stage/Payload/LuminaFX.app"
+          codesign --force --deep --sign - "${RUNNER_TEMP}/ipa_stage/Payload/LuminaFX.app"
+
+          (cd "${RUNNER_TEMP}/ipa_stage" && ditto -c -k --sequesterRsrc --keepParent Payload "${GITHUB_WORKSPACE}/LuminaFX.ipa")
+          ls -lh "${GITHUB_WORKSPACE}/LuminaFX.ipa"
+
+      - name: Upload LuminaFX.ipa Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaFX-iPadOS-IPA
+          path: LuminaFX.ipa
+          if-no-files-found: error
+
+      - name: Publish LuminaFX.ipa to GitHub Releases
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "LuminaFX v1.0.${{ github.run_number }} (iPadOS On-Device AI Relight + RIFE + FSR + 10-bit HDR)"
+          body: |
+            ### LuminaFX iPadOS 純本機 AI 光影與超分工作站 (`.ipa`)
+            - **AI 立體光影重塑**：內建 Apple Neural Engine `Depth Anything V2 Small (FP16)` 單目深度模型 + Metal 表面法線重建、3D 虛擬光源重打光 (GGX 高光 + 接觸陰影)、螢幕空間反射 (SSR)、丁達爾體積光束與 FP16 HDR Bloom。
+            - **RIFE AI 補幀**：內建 `Practical-RIFE v4.25 (IFNet_HDv3)` CoreML 雙向光流與遮擋遮罩模型，支援 2x / 4x 線性 HDR 補幀與轉場防鬼影偵測。
+            - **AMD FSR 1.0 超解析度**：原生 Metal Compute 實作 `EASU` (12-tap 邊緣自適應空間放大) + `RCAS` (抗振鈴對比自適應銳化)。
+            - **10-bit 真 HDR 管線**：全程 `RGBA16Float` Rec.2020 線性色域處理、SDR 轉 HDR 逆色調映射 (ITM)、iPad EDR 即時預覽，以及 `HEVC Main10` (`HLG` / `HDR10 PQ`) 硬體匯出。
+
+            #### 安裝方式
+            請下載下方 **`LuminaFX.ipa`**，並透過 **SideStore / AltStore / Sideloadly / Feather / TrollStore** 自簽安裝至搭載 M 系列晶片的 iPad（iPadOS 17.0 或以上）。
+          files: LuminaFX.ipa
+          make_latest: true
